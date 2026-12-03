@@ -1,0 +1,35 @@
+{
+  "title": "Posteingang",
+  "unread": {
+    "one": "%1 ungelesen",
+    "other": "%1 ungelesen"
+  },
+  "allRead": "Alles gelesen",
+  "allReadDetail": "Nichts Neues im Posteingang.",
+  "notRunning": "Thunderbird läuft nicht",
+  "notRunningDetail": "Starte es, um neue Mails hier zu sehen.",
+  "notConnected": "Noch nicht verbunden",
+  "notConnectedDetail": "Führe bridge/install.sh im Ordner dieses Plugins aus und erlaube dann „ThunderView Bridge“ in Thunderbird.",
+  "openThunderbird": "Thunderbird öffnen",
+  "markRead": "Als gelesen markieren",
+  "noSubject": "(kein Betreff)",
+  "more": {
+    "one": "und %1 weitere in Thunderbird",
+    "other": "und %1 weitere in Thunderbird"
+  },
+  "yesterday": "Gestern",
+  "hint": "Klick auf eine Mail öffnet sie · Rechtsklick aufs Icon öffnet Thunderbird",
+  "connecting": "Verbinde …",
+  "offline": "Keine Verbindung",
+  "viaThunderbird": "Posteingang · aus Thunderbird",
+  "setupDetail": "Konto einrichten oder Thunderbird starten",
+  "manageAccounts": "Konten",
+  "hintImap": "Thunderbird ist zu: Klick startet es · der Haken markiert als gelesen",
+  "newMail": {
+    "one": "%1 neue Mail",
+    "other": "%1 neue Mails"
+  },
+  "problem.auth": "%1: Der Server hat das Passwort abgelehnt. Richte das Konto neu ein.",
+  "problem.nopassword": "%1: Kein Passwort gespeichert. Richte das Konto neu ein.",
+  "problem.offline": "%1: Keine Verbindung, versuche es weiter."
+}

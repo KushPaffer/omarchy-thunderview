@@ -1,0 +1,35 @@
+{
+  "title": "Inbox",
+  "unread": {
+    "one": "%1 unread",
+    "other": "%1 unread"
+  },
+  "allRead": "All read",
+  "allReadDetail": "Nothing new in your inbox.",
+  "notRunning": "Thunderbird isn't running",
+  "notRunningDetail": "Start it to see new mail here.",
+  "notConnected": "Not connected yet",
+  "notConnectedDetail": "Run bridge/install.sh in this plugin's folder, then allow \"ThunderView Bridge\" in Thunderbird.",
+  "openThunderbird": "Open Thunderbird",
+  "markRead": "Mark as read",
+  "noSubject": "(no subject)",
+  "more": {
+    "one": "and %1 more in Thunderbird",
+    "other": "and %1 more in Thunderbird"
+  },
+  "yesterday": "Yesterday",
+  "hint": "Click a message to open it · Right-click the icon opens Thunderbird",
+  "connecting": "Connecting …",
+  "offline": "No connection",
+  "viaThunderbird": "Inbox · from Thunderbird",
+  "setupDetail": "Add an account, or start Thunderbird",
+  "manageAccounts": "Accounts",
+  "hintImap": "Thunderbird is closed: a click starts it · the check marks a message read",
+  "newMail": {
+    "one": "%1 new message",
+    "other": "%1 new messages"
+  },
+  "problem.auth": "%1: the server refused the password. Set the account up again.",
+  "problem.nopassword": "%1: no password stored. Set the account up again.",
+  "problem.offline": "%1: no connection, trying again."
+}

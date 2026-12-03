@@ -1,0 +1,22 @@
+{
+  "manifest_version": 2,
+  "name": "ThunderView Bridge",
+  "version": "1.1.0",
+  "description": "Shows the unread messages in your inboxes in the Omarchy bar (ThunderView), and opens them from there.",
+  "author": "kushpaffer",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "inbox-bridge@kushpaffer",
+      "strict_min_version": "128.0"
+    }
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "permissions": [
+    "accountsRead",
+    "messagesRead",
+    "messagesUpdate",
+    "nativeMessaging"
+  ]
+}
