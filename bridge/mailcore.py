@@ -17,9 +17,11 @@ import imaplib
 import json
 import os
 import re
+import selectors
 import ssl
 import stat
 import subprocess
+import time
 
 from host import author_name, clean
 
@@ -30,6 +32,8 @@ MAX_ACCOUNTS = 10
 MAX_CONFIG_BYTES = 64 * 1024
 MAX_PREFS_BYTES = 8 * 1024 * 1024
 MAX_LITERAL = 64 * 1024      # one IMAP literal; headers we ask for are ~1 KiB
+MAX_REPLY_BYTES = 1024 * 1024  # everything the server sends for one command
+MAX_REPLY_LINES = 10000
 MAX_SECRET = 4096
 
 _HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
@@ -143,21 +147,48 @@ def _secret_attrs(acct_id):
     return ["app", "thunderview", "account", acct_id]
 
 
-def get_password(acct_id):
+def run_bounded(argv, limit, timeout):
+    """(exit code, stdout) of argv, or (None, b"") if it runs past the
+    deadline or prints more than limit bytes. One deadline covers reading the
+    output and waiting for the exit, so a stuck child can't stall the caller."""
+    deadline = time.monotonic() + timeout
     try:
-        proc = subprocess.Popen(["secret-tool", "lookup", *_secret_attrs(acct_id)],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, close_fds=True)
     except OSError:
-        return None
+        return None, b""
+    out = bytearray()
     try:
-        secret = proc.stdout.read(MAX_SECRET + 1)
-        proc.stdout.close()
-        proc.wait(timeout=15)
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None, b""
+                if not selector.select(remaining):
+                    continue
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                out += chunk
+                if len(out) > limit:
+                    return None, b""
+        proc.wait(timeout=max(0.05, deadline - time.monotonic()))
+        return proc.returncode, bytes(out)
     except (OSError, subprocess.TimeoutExpired):
-        proc.kill()
-        proc.wait()
-        return None
-    if proc.returncode != 0 or not secret or len(secret) > MAX_SECRET:
+        return None, b""
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+
+
+def get_password(acct_id):
+    code, secret = run_bounded(["secret-tool", "lookup", *_secret_attrs(acct_id)], MAX_SECRET, 15)
+    if code != 0 or not secret:
         return None
     return secret.decode("utf-8", "replace")
 
@@ -181,15 +212,38 @@ def clear_password(acct_id):
 
 
 class _Bounded:
-    """imaplib reads a server literal ({n}) of any size the server announces;
-    refuse big ones before reading, so a broken or hostile server can't fill
-    memory. Untagged responses we never ask for pile up in imaplib over a long
+    """imaplib reads a server literal ({n}) of any size the server announces,
+    and keeps every untagged line a server sends during a command. Refuse big
+    literals before reading, and give each command (IDLE included) a budget of
+    bytes and lines for everything the server sends until the next command, so
+    a broken or hostile server can't fill memory with many small answers
+    either. Untagged responses we never ask for pile up in imaplib over a long
     session; forget() drops them."""
+
+    _reply_bytes = 0
+    _reply_lines = 0
+
+    def _spend(self, size, lines):
+        self._reply_bytes += size
+        self._reply_lines += lines
+        if self._reply_bytes > MAX_REPLY_BYTES or self._reply_lines > MAX_REPLY_LINES:
+            raise self.abort("server reply over budget")
+
+    def _command(self, name, *args):
+        self._reply_bytes = 0
+        self._reply_lines = 0
+        return super()._command(name, *args)
 
     def read(self, size):
         if size > MAX_LITERAL:
             raise self.abort(f"literal of {size} bytes refused")
+        self._spend(size, 0)
         return super().read(size)
+
+    def readline(self):
+        line = super().readline()
+        self._spend(len(line), 1)
+        return line
 
     def forget(self):
         self.untagged_responses.clear()

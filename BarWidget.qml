@@ -214,7 +214,8 @@ Panel {
       }).join("\n")
     }
     if (root.imapOk.length > 1 && msg.account) summary += " · " + String(msg.account)
-    Quickshell.execDetached(["notify-send", "--app-name=ThunderView", "--icon=mail-unread", summary, body])
+    // "--" ends the options: a sender like "-u critical" stays text.
+    Quickshell.execDetached(["notify-send", "--app-name=ThunderView", "--icon=mail-unread", "--", summary, body])
   }
 
   // "14:32", "Gestern", "Mo." or "28.11.26": as short as the age allows.

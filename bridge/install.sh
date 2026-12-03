@@ -46,11 +46,12 @@ cat >"$manifest_dir/$host_name.json" <<EOF
 EOF
 
 mkdir -p "$profile/extensions"
-tmp="$(mktemp --suffix=.xpi)"
-rm -f "$tmp"
-(cd "$here/extension" && zip -q -X -r "$tmp" manifest.json background.js)
-install -m 644 "$tmp" "$profile/extensions/$ext_id.xpi"
-rm -f "$tmp"
+# Build in a private directory (mktemp -d is 0700) and install from there, so
+# nobody else on the machine can swap the add-on between packing and copying.
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+(cd "$here/extension" && zip -q -X -r "$stage/$ext_id.xpi" manifest.json background.js)
+install -m 644 "$stage/$ext_id.xpi" "$profile/extensions/$ext_id.xpi"
 
 echo "Native host:  $manifest_dir/$host_name.json"
 echo "Extension:    $profile/extensions/$ext_id.xpi"

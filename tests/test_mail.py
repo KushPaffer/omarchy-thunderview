@@ -38,6 +38,7 @@ class FakeImap(threading.Thread):
         self.idlers = []
         self.lock = threading.Lock()
         self.stored = []
+        self.flood = 0  # untagged lines to send before answering STATUS
 
     def add(self, raw, seen=False):
         with self.lock:
@@ -82,6 +83,8 @@ class FakeImap(threading.Thread):
                 elif cmd == "SELECT":
                     send(f"* {len(self.messages)} EXISTS\r\n{tag} OK [READ-WRITE] done\r\n")
                 elif cmd == "STATUS":
+                    if self.flood:
+                        send("* OK x\r\n" * self.flood)
                     with self.lock:
                         unseen = sum(1 for m in self.messages.values() if not m[1])
                         send(f'* STATUS "INBOX" (UNSEEN {unseen} UIDNEXT {self.uidnext})\r\n{tag} OK done\r\n')
@@ -190,6 +193,28 @@ class ProviderTests(unittest.TestCase):
                              [{"user": "me@gmail.com", "host": "imap.gmail.com", "port": 993, "security": "ssl"}])
 
 
+class RunBoundedTests(unittest.TestCase):
+    def test_output_and_exit_code(self):
+        self.assertEqual(mailcore.run_bounded(["printf", "secret"], 100, 5), (0, b"secret"))
+
+    def test_deadline_covers_a_silent_child(self):
+        start = time.monotonic()
+        self.assertEqual(mailcore.run_bounded(["sleep", "10"], 100, 0.5), (None, b""))
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_deadline_covers_a_child_that_keeps_its_pipe_open(self):
+        start = time.monotonic()
+        code, _ = mailcore.run_bounded(["sh", "-c", "printf x; exec sleep 10"], 100, 0.5)
+        self.assertIsNone(code)
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_too_much_output_is_refused(self):
+        self.assertEqual(mailcore.run_bounded(["yes"], 4096, 5), (None, b""))
+
+    def test_missing_program(self):
+        self.assertEqual(mailcore.run_bounded(["/nonexistent/secret-tool"], 10, 1), (None, b""))
+
+
 class PasswordTests(unittest.TestCase):
     def test_pasted_app_password_is_cleaned(self):
         self.assertEqual(mailcore.normalize_password("\u00a0abcd efgh ijkl mnop\u200b\n", spaces=True), "abcdefghijklmnop")
@@ -284,6 +309,23 @@ class WatchTests(unittest.TestCase):
         with self.assertRaises(imaplib.IMAP4.abort):
             mailcore.fetch_headers(conn, [1])
         conn.shutdown()
+
+    def test_many_small_replies_hit_the_command_budget(self):
+        conn = plain_connect(self.acct)
+        mailcore.login(conn, self.acct, "secret")
+        self.server.flood = mailcore.MAX_REPLY_LINES + 10
+        with self.assertRaises(imaplib.IMAP4.abort):
+            mailcore.status(conn)
+        conn.shutdown()
+
+    def test_budget_resets_for_each_command(self):
+        conn = plain_connect(self.acct)
+        mailcore.login(conn, self.acct, "secret")
+        self.server.flood = mailcore.MAX_REPLY_LINES // 2
+        for _ in range(3):  # three commands, each under budget, together over it
+            mailcore.status(conn)
+            conn.forget()
+        conn.logout()
 
     def test_config_reads_refuse_symlinks_fifos_and_big_files(self):
         with tempfile.TemporaryDirectory() as tmp:
