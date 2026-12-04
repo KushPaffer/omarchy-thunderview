@@ -462,7 +462,8 @@ Panel {
                : root.accountCount > 0 ? strings.t("offline")
                : root.tbConnected ? strings.t("notRunning")
                : strings.t("notConnected")
-          meta: root.live ? (root.unreadShown === 0 ? strings.t("allReadDetail")
+          meta: root.allArmed ? strings.tn("markAllConfirm", root.unreadShown).arg(root.num(root.unreadShown))
+              : root.live ? (root.unreadShown === 0 ? strings.t("allReadDetail")
                              : root.source === "tb" ? strings.t("viaThunderbird") : strings.t("title"))
               : root.accountCount > 0 ? ""
               : strings.t("setupDetail")
