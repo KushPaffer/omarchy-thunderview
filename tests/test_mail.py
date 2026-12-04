@@ -102,10 +102,18 @@ class FakeImap(threading.Thread):
                             send(f"* {seq} FETCH (UID {uid} BODY[HEADER.FIELDS (SUBJECT FROM DATE)] {{{len(raw)}}}\r\n".encode() + raw + b")\r\n")
                         send(f"{tag} OK done\r\n")
                     elif sub == "STORE":
-                        uid = int(a.split(" ")[0])
+                        target = a.split(" ")[0]
+                        if ":" in target:
+                            lo, hi = (int(x) for x in target.split(":"))
+                            uids = [u for u in self.messages if lo <= u <= hi]
+                            stored = target
+                        else:
+                            uids = [int(target)]
+                            stored = int(target)
                         with self.lock:
-                            self.messages[uid][1] = True
-                            self.stored.append(uid)
+                            for uid in uids:
+                                self.messages[uid][1] = True
+                            self.stored.append(stored)
                         send(f"{tag} OK done\r\n")
                 elif cmd == "IDLE":
                     send("+ idling\r\n")
@@ -295,6 +303,20 @@ class WatchTests(unittest.TestCase):
 
         mailwatch.mark_read({self.acct["id"]: self.acct}, {"cmd": "read", "account": self.acct["id"], "uid": uid})
         self.assertIn(uid, self.server.stored)
+
+    def test_mark_all_read_stops_at_the_last_look(self):
+        for i in range(3):
+            self.server.add(header(f"m{i}", "a@x"))
+        board = mailwatch.Board([self.acct])
+        mailwatch.Watcher(self.acct, board).start()
+        self.assertTrue(self.wait_for(lambda: any(s["accounts"][0]["status"] == "ok" for s in self.states())))
+        time.sleep(0.2)
+        with mock.patch.object(mailwatch, "last_seen", {self.acct["id"]: 3}):
+            late = self.server.add(header("arrived after the look", "b@x"))
+            # Fake server: STORE on a UID range marks that range.
+            mailwatch.mark_read({self.acct["id"]: self.acct}, {"cmd": "readall", "account": self.acct["id"]})
+        self.assertEqual(self.server.stored, ["1:3"])
+        self.assertFalse(self.server.messages[late][1])
 
     def test_wrong_password_reports_auth(self):
         self.server.password_given = "wrong"

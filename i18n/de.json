@@ -31,5 +31,10 @@
   },
   "problem.auth": "%1: Der Server hat das Passwort abgelehnt. Richte das Konto neu ein.",
   "problem.nopassword": "%1: Kein Passwort gespeichert. Richte das Konto neu ein.",
-  "problem.offline": "%1: Keine Verbindung, versuche es weiter."
+  "problem.offline": "%1: Keine Verbindung, versuche es weiter.",
+  "markAllRead": "Alle als gelesen markieren",
+  "markAllConfirm": {
+    "one": "Nochmal klicken: %1 Mail als gelesen",
+    "other": "Nochmal klicken: alle %1 als gelesen"
+  }
 }

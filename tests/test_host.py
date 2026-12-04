@@ -74,6 +74,7 @@ class CommandTests(unittest.TestCase):
     def test_accepts_known_commands(self):
         self.assertEqual(host.parse_command(b'{"cmd":"open","id":5}'), {"cmd": "open", "id": 5})
         self.assertEqual(host.parse_command(b'{"cmd":"refresh","id":"x"}'), {"cmd": "refresh"})
+        self.assertEqual(host.parse_command(b'{"cmd":"readall","id":"rm -rf"}'), {"cmd": "readall"})
 
     def test_rejects_everything_else(self):
         for raw in [b'{"cmd":"delete","id":5}', b'{"cmd":"open","id":"5"}', b'{"cmd":"open"}',

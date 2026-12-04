@@ -12,6 +12,7 @@ this same script as a client:
 
     host.py open <message-id>     show that message in Thunderbird
     host.py read <message-id>     mark it read
+    host.py readall               mark everything in the inboxes read
     host.py refresh               ask for a fresh count
 
 Everything that crosses either boundary is treated as untrusted: sizes are
@@ -34,7 +35,7 @@ MAX_MESSAGES = 15
 MAX_SUBJECT = 200
 MAX_AUTHOR = 80
 MAX_ID = 2**53 - 1
-COMMANDS = ("open", "read", "refresh")
+COMMANDS = ("open", "read", "readall", "refresh")
 
 # C0/C1 controls, zero-width and bidi overrides: none belong in a one-line label.
 _UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f​-‏ -‮⁠-⁩﻿]")
@@ -107,7 +108,7 @@ def sanitize_state(payload, now=None):
 
 
 def parse_command(data):
-    """One JSON object from the bar: {"cmd": "open"|"read", "id": n} or {"cmd": "refresh"}."""
+    """One JSON object from the bar: {"cmd": "open"|"read", "id": n} or {"cmd": "readall"|"refresh"}."""
     if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_COMMAND:
         return None
     try:
@@ -116,8 +117,8 @@ def parse_command(data):
         return None
     if not isinstance(obj, dict) or obj.get("cmd") not in COMMANDS:
         return None
-    if obj["cmd"] == "refresh":
-        return {"cmd": "refresh"}
+    if obj["cmd"] in ("refresh", "readall"):
+        return {"cmd": obj["cmd"]}
     return {"cmd": obj["cmd"], "id": obj["id"]} if valid_id(obj.get("id")) else None
 
 
@@ -213,10 +214,10 @@ class Host:
 
 def client(argv):
     if not argv or argv[0] not in COMMANDS:
-        print("usage: host.py open|read <id> | refresh", file=sys.stderr)
+        print("usage: host.py open|read <id> | readall | refresh", file=sys.stderr)
         return 64
     command = {"cmd": argv[0]}
-    if argv[0] != "refresh":
+    if argv[0] not in ("refresh", "readall"):
         try:
             command["id"] = int(argv[1])
         except (IndexError, ValueError):

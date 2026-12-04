@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "ThunderView Bridge",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Shows the unread messages in your inboxes in the Omarchy bar (ThunderView), and opens them from there.",
   "author": "kushpaffer",
   "browser_specific_settings": {

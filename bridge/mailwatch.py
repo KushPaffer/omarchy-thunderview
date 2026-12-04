@@ -13,6 +13,7 @@ status is ok, connecting, offline, auth (wrong password) or nopassword.
 
 stdin, one JSON object per line (at most 512 bytes):
   {"cmd":"read","account":"<id>","uid":n}   mark that message read
+  {"cmd":"readall","account":"<id>"}        mark all read, up to the last look
 
 The process ends when stdin closes, i.e. when the widget goes away.
 """
@@ -35,6 +36,10 @@ CHANGE_EVENTS = {"EXISTS", "EXPUNGE", "FETCH", "RECENT"}
 
 out_lock = threading.Lock()
 stop = threading.Event()
+# Per account, the highest UID the last refresh knew of: "mark all read"
+# stops there, so mail that came in since stays unread.
+last_seen = {}
+last_seen_lock = threading.Lock()
 
 
 def emit(obj):
@@ -68,6 +73,8 @@ class Watcher(threading.Thread):
             if fresh:
                 emit({"type": "new", "account": self.acct["label"], "count": len(fresh), "messages": fresh[:3]})
         self.seen_max = max([self.seen_max or 0, uidnext - 1] + uids)
+        with last_seen_lock:
+            last_seen[self.acct["id"]] = max(0, uidnext - 1)
         self.publish("ok", unread, rows)
 
     def wait_for_change(self, conn):
@@ -145,9 +152,17 @@ class Board:
 
 def mark_read(accounts, command):
     acct = accounts.get(command.get("account"))
-    uid = command.get("uid")
-    if not acct or not isinstance(uid, int) or isinstance(uid, bool) or not 0 < uid < 2**32:
+    if not acct:
         return
+    if command.get("cmd") == "readall":
+        with last_seen_lock:
+            uid = last_seen.get(acct["id"], 0)
+        if not 0 < uid < 2**32:
+            return
+    else:
+        uid = command.get("uid")
+        if not isinstance(uid, int) or isinstance(uid, bool) or not 0 < uid < 2**32:
+            return
     password = mailcore.get_password(acct["id"])
     if not password:
         return
@@ -155,7 +170,10 @@ def mark_read(accounts, command):
     try:
         conn = mailcore.connect(acct, timeout=20)
         mailcore.login(conn, acct, password)
-        mailcore.mark_seen(conn, uid)
+        if command.get("cmd") == "readall":
+            mailcore.mark_all_seen(conn, uid)
+        else:
+            mailcore.mark_seen(conn, uid)
     except (imaplib.IMAP4.error, OSError, ssl.SSLError, EOFError):
         pass
     finally:
@@ -192,7 +210,7 @@ def main():
             command = json.loads(line)
         except ValueError:
             continue
-        if isinstance(command, dict) and command.get("cmd") == "read":
+        if isinstance(command, dict) and command.get("cmd") in ("read", "readall"):
             try:
                 jobs.put_nowait(command)
             except queue.Full:

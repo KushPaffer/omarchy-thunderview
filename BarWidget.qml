@@ -56,6 +56,11 @@ Panel {
   // so the list isn't rebuilt every two seconds.
   property string lastBridgeText: ""
   property string lastWatchLine: ""
+  // "Mark all read": the first click arms the button, a second one within
+  // four seconds does it. Until the source reports fewer unread (or 30 s
+  // pass), the panel already shows everything read.
+  property bool allArmed: false
+  property var pendingAll: null
 
   // The extension reports at least every five minutes; silence for longer
   // means Thunderbird hung or the bridge died without saying so.
@@ -88,11 +93,12 @@ Panel {
   }
   readonly property int unreadTotal: source === "tb" ? tbUnread
     : imapOk.reduce(function(sum, a) { return sum + (a.unread || 0) }, 0)
-  readonly property var visibleMessages: allMessages.filter(function(m) {
+  readonly property bool allPending: pendingAll !== null && pendingAll.source === source && now - pendingAll.at < 30000
+  readonly property var visibleMessages: allPending ? [] : allMessages.filter(function(m) {
     const since = root.pendingRead[m.key]
     return !(since && root.now - since < 30000)
   })
-  readonly property int unreadShown: Math.max(0, unreadTotal - (allMessages.length - visibleMessages.length))
+  readonly property int unreadShown: allPending ? 0 : Math.max(0, unreadTotal - (allMessages.length - visibleMessages.length))
   readonly property bool hasUnread: live && unreadShown > 0
 
   readonly property color fg: root.bar ? root.bar.foreground : Commons.Color.foreground
@@ -106,6 +112,7 @@ Panel {
   readonly property string glyphCheck: String.fromCodePoint(0xF012C)
   readonly property string glyphOpen: String.fromCodePoint(0xF03CC)
   readonly property string glyphAccounts: String.fromCodePoint(0xF1371)
+  readonly property string glyphCheckAll: String.fromCodePoint(0xF012D)
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -132,6 +139,13 @@ Panel {
     if (changed) root.pendingRead = next
   }
 
+  // The source now counts fewer unread than when "mark all read" was sent:
+  // it's done, show the real list again.
+  function settleAll(src, unread) {
+    if (root.pendingAll && root.pendingAll.source === src && unread < root.pendingAll.unread)
+      root.pendingAll = null
+  }
+
   function loadBridge(text) {
     if (text === root.lastBridgeText || text.length > 262144) return
     root.lastBridgeText = text
@@ -147,6 +161,7 @@ Panel {
     }) : []
     root.now = Date.now()
     root.prunePending(root.tbMessages.map(function(m) { return "tb:" + m.id }))
+    root.settleAll("tb", root.tbUnread)
   }
 
   function loadAccounts(text) {
@@ -189,6 +204,9 @@ Panel {
         a.messages.forEach(function(m) { keys.push("imap:" + a.id + ":" + m.uid) })
       })
       root.prunePending(keys)
+      root.settleAll("imap", root.imapAccounts.reduce(function(sum, a) {
+        return sum + (a.status === "ok" ? a.unread : 0)
+      }, 0))
     } else if (msg.type === "new" && !root.tbLive) {
       root.notifyNew(msg)
     }
@@ -267,6 +285,25 @@ Panel {
       watcher.write(JSON.stringify({ cmd: "read", account: m.account, uid: m.uid }) + "\n")
   }
 
+  function markAllRead() {
+    if (!root.live || root.unreadShown === 0) return
+    if (!root.allArmed) {
+      root.allArmed = true
+      disarm.restart()
+      return
+    }
+    root.allArmed = false
+    root.pendingAll = { source: root.source, at: Date.now(), unread: root.unreadTotal }
+    root.now = Date.now()
+    if (root.source === "tb") {
+      Quickshell.execDetached(["python3", root.bridgeDir + "/host.py", "readall"])
+    } else if (watcher.running) {
+      root.imapOk.forEach(function(a) {
+        if (a.unread > 0) watcher.write(JSON.stringify({ cmd: "readall", account: a.id }) + "\n")
+      })
+    }
+  }
+
   function refresh() {
     stateFile.reload()
     accountsFile.reload()
@@ -284,6 +321,7 @@ Panel {
 
   onOpenedChanged: if (opened) {
     root.cursor = -1
+    root.allArmed = false
     Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
   }
 
@@ -332,6 +370,12 @@ Panel {
       root.lastWatchLine = ""
       if (root.accountCount > 0) { restartWatch.interval = 30000; restartWatch.restart() }
     }
+  }
+
+  Timer {
+    id: disarm
+    interval: 4000
+    onTriggered: root.allArmed = false
   }
 
   Timer {
@@ -399,6 +443,7 @@ Panel {
         if (t === "o" || t === "O") root.openThunderbird()
         else if (t === "r" || t === "R") root.refresh()
         else if (t === "a" || t === "A") root.manageAccounts()
+        else if (t === "m" || t === "M") root.markAllRead()
       }
 
       Column {
@@ -436,6 +481,16 @@ Panel {
           trailingControl: Component {
             Row {
               spacing: Style.space(4)
+              PanelActionButton {
+                visible: root.live && root.unreadShown > 0
+                iconText: root.glyphCheckAll
+                tooltipText: root.allArmed ? strings.tn("markAllConfirm", root.unreadShown).arg(root.num(root.unreadShown))
+                                           : strings.t("markAllRead")
+                foreground: root.allArmed ? root.urgent : root.fg
+                hoverColor: root.allArmed ? root.urgent : root.fg
+                fontFamily: root.fontFamily
+                onClicked: root.markAllRead()
+              }
               PanelActionButton {
                 iconText: root.glyphAccounts
                 tooltipText: strings.t("manageAccounts")

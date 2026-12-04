@@ -8,6 +8,7 @@ const SCAN_LIMIT = 400;  // unread headers looked at to find the newest
 const DEBOUNCE_MS = 400;
 const HEARTBEAT_MS = 5 * 60 * 1000;
 const RETRY_MS = 30 * 1000;
+const READ_ALL_LIMIT = 5000; // messages marked read per "mark all read"
 
 let port = null;
 let retryTimer = null;
@@ -104,10 +105,38 @@ async function refresh() {
   }
 }
 
+// Every unread message in the inboxes, page by page, up to the limit.
+async function markAllRead() {
+  const boxes = await inboxes();
+  if (boxes.length === 0) return;
+  let page = await messenger.messages.query({
+    folderId: boxes.map(f => f.id),
+    unread: true,
+    messagesPerPage: 100,
+  });
+  let done = 0;
+  while (true) {
+    for (const m of page.messages) {
+      if (done >= READ_ALL_LIMIT) break;
+      await messenger.messages.update(m.id, { read: true });
+      done++;
+    }
+    if (!page.id) break;
+    if (done >= READ_ALL_LIMIT) {
+      messenger.messages.abortList(page.id).catch(() => {});
+      break;
+    }
+    page = await messenger.messages.continueList(page.id);
+  }
+}
+
 async function onCommand(command) {
   if (!command || typeof command !== "object") return;
   try {
     if (command.cmd === "refresh") {
+      schedule();
+    } else if (command.cmd === "readall") {
+      await markAllRead();
       schedule();
     } else if (Number.isSafeInteger(command.id) && command.id > 0) {
       if (command.cmd === "open") {

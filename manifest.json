@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kushpaffer.thunderview",
   "name": "ThunderView",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "author": "kushpaffer",
   "description": "Your inbox in the bar, with Thunderbird open or closed: an envelope that turns the urgent color while there's unread mail, plus a notification for new mail. Works with Thunderbird and with any IMAP account (Gmail, iCloud, GMX, Yahoo, ...). Click for the newest subjects; right-click opens Thunderbird.",
   "kinds": [

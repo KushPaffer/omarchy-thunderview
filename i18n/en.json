@@ -31,5 +31,10 @@
   },
   "problem.auth": "%1: the server refused the password. Set the account up again.",
   "problem.nopassword": "%1: no password stored. Set the account up again.",
-  "problem.offline": "%1: no connection, trying again."
+  "problem.offline": "%1: no connection, trying again.",
+  "markAllRead": "Mark all as read",
+  "markAllConfirm": {
+    "one": "Click again to mark %1 message read",
+    "other": "Click again to mark all %1 read"
+  }
 }

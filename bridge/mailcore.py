@@ -373,6 +373,13 @@ def fetch_headers(conn, uids):
     return rows[:LIST_LIMIT]
 
 
+def mark_all_seen(conn, upto):
+    """Everything up to UID upto read, in one command; mail that arrived after
+    the last look (a higher UID) stays unread."""
+    typ, _ = conn.uid("STORE", f"1:{int(upto)}", "+FLAGS.SILENT", r"(\Seen)")
+    return typ == "OK"
+
+
 def mark_seen(conn, uid):
     typ, _ = conn.uid("STORE", str(int(uid)), "+FLAGS.SILENT", r"(\Seen)")
     return typ == "OK"
