@@ -34,7 +34,7 @@
   "problem.offline": "%1: Keine Verbindung, versuche es weiter.",
   "markAllRead": "Alle als gelesen markieren",
   "markAllConfirm": {
-    "one": "Nochmal klicken: %1 Mail als gelesen",
-    "other": "Nochmal klicken: alle %1 als gelesen"
+    "one": "Nochmal: %1 als gelesen",
+    "other": "Nochmal: alle %1 als gelesen"
   }
 }

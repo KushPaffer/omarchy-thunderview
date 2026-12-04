@@ -34,7 +34,7 @@
   "problem.offline": "%1: no connection, trying again.",
   "markAllRead": "Mark all as read",
   "markAllConfirm": {
-    "one": "Click again to mark %1 message read",
-    "other": "Click again to mark all %1 read"
+    "one": "Again: mark %1 read",
+    "other": "Again: mark all %1 read"
   }
 }
