@@ -63,6 +63,8 @@ Panel {
   // same source: the first arms it for armedSource only.
   property bool allArmed: false
   property string armedSource: ""
+  property int armedUnread: 0
+  property var armedSnapshot: []    // per IMAP account: the generation and UID cutoff shown when armed
   property bool markKeyDown: false  // m held: repeats are not a second press
   property var pendingAll: null
 
@@ -88,7 +90,7 @@ Panel {
     let rows = []
     imapOk.forEach(function(a) {
       (a.messages || []).forEach(function(m) {
-        rows.push({ key: "imap:" + a.id + ":" + m.uid, via: "imap", account: a.id, uid: m.uid,
+        rows.push({ key: "imap:" + a.id + ":" + m.uid, via: "imap", account: a.id, uid: m.uid, uidvalidity: a.uidvalidity,
                     subject: m.subject, author: m.author, date: m.date, label: many ? a.label : "" })
       })
     })
@@ -202,6 +204,7 @@ Panel {
       }).map(function(a) {
         return { id: a.id, label: String(a.label || ""), status: a.status,
                  unread: Number.isInteger(a.unread) ? Math.max(0, a.unread) : 0,
+                 uidvalidity: root.uid32(a.uidvalidity), upto: root.uid32(a.upto),
                  messages: Array.isArray(a.messages) ? a.messages.slice(0, 15).filter(function(m) {
                    return m && Number.isSafeInteger(m.uid)
                  }) : [] }
@@ -289,14 +292,23 @@ Panel {
     if (m.via === "tb")
       Quickshell.execDetached(["python3", root.bridgeDir + "/host.py", "read", String(m.id)])
     else if (watcher.running)
-      watcher.write(JSON.stringify({ cmd: "read", account: m.account, uid: m.uid }) + "\n")
+      watcher.write(JSON.stringify({ cmd: "read", account: m.account, uid: m.uid, uidvalidity: m.uidvalidity }) + "\n")
   }
+
+  // A positive 32-bit IMAP number, or 0.
+  function uid32(v) { return Number.isSafeInteger(v) && v > 0 && v < 4294967296 ? v : 0 }
 
   function markAllRead() {
     if (!root.live || root.unreadShown === 0) return
-    if (!root.allArmed || root.armedSource !== root.source) {
+    // Arm, or arm again if the source changed or more mail came in since:
+    // the confirmation is for what was on screen at the first press.
+    if (!root.allArmed || root.armedSource !== root.source || root.unreadTotal > root.armedUnread) {
       root.allArmed = true
       root.armedSource = root.source
+      root.armedUnread = root.unreadTotal
+      root.armedSnapshot = root.imapOk.filter(function(a) {
+        return a.unread > 0 && a.uidvalidity > 0 && a.upto > 0
+      }).map(function(a) { return { account: a.id, uidvalidity: a.uidvalidity, upto: a.upto } })
       disarm.restart()
       return
     }
@@ -306,8 +318,9 @@ Panel {
     if (root.source === "tb") {
       Quickshell.execDetached(["python3", root.bridgeDir + "/host.py", "readall"])
     } else if (watcher.running) {
-      root.imapOk.forEach(function(a) {
-        if (a.unread > 0) watcher.write(JSON.stringify({ cmd: "readall", account: a.id }) + "\n")
+      root.armedSnapshot.forEach(function(snap) {
+        watcher.write(JSON.stringify({ cmd: "readall", account: snap.account,
+                                       uidvalidity: snap.uidvalidity, upto: snap.upto }) + "\n")
       })
     }
   }

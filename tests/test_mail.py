@@ -261,7 +261,6 @@ class WatchTests(unittest.TestCase):
             mock.patch.object(mailcore, "connect", plain_connect),
             mock.patch.object(mailcore, "get_password", lambda _id: self.server.password_given),
             mock.patch.object(mailwatch, "emit", self.out.append),
-            mock.patch.dict(mailwatch.last_seen, clear=True),
         ]
         self.server.password_given = "secret"
         for p in self.patches:
@@ -304,41 +303,42 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(news["messages"][0]["subject"], "<b>Neu</b>")
         self.assertEqual(news["messages"][0]["author"], "Eve")
 
-        mailwatch.mark_read({self.acct["id"]: self.acct}, {"cmd": "read", "account": self.acct["id"], "uid": uid})
+        mailwatch.mark_read({self.acct["id"]: self.acct}, {"cmd": "read", "account": self.acct["id"], "uid": uid, "uidvalidity": 7})
         self.assertIn(uid, self.server.stored)
 
-    def test_mark_all_read_stops_at_the_last_look(self):
+    def test_mark_all_read_stops_at_the_shown_cutoff(self):
         for i in range(3):
             self.server.add(header(f"m{i}", "a@x"))
         board = mailwatch.Board([self.acct])
         mailwatch.Watcher(self.acct, board).start()
-        self.assertTrue(self.wait_for(lambda: any(s["accounts"][0]["status"] == "ok" for s in self.states())))
-        time.sleep(0.2)
-        with mock.patch.object(mailwatch, "last_seen", {self.acct["id"]: (7, 3)}):
-            late = self.server.add(header("arrived after the look", "b@x"))
-            # Fake server: STORE on a UID range marks that range.
-            mailwatch.mark_read({self.acct["id"]: self.acct}, {"cmd": "readall", "account": self.acct["id"]})
+        self.assertTrue(self.wait_for(lambda: any(s["accounts"][0]["upto"] == 3 for s in self.states())))
+        shown = [s for s in self.states() if s["accounts"][0]["upto"] == 3][-1]["accounts"][0]
+        # Mail arrives (and the watcher may already have seen it) before the
+        # user confirms: the command still carries the cutoff that was shown.
+        late = self.server.add(header("arrived after the look", "b@x"))
+        self.assertTrue(self.wait_for(lambda: any(s["accounts"][0]["upto"] == 4 for s in self.states())))
+        mailwatch.mark_read({self.acct["id"]: self.acct},
+                            {"cmd": "readall", "account": self.acct["id"],
+                             "uidvalidity": shown["uidvalidity"], "upto": shown["upto"]})
         self.assertEqual(self.server.stored, ["1:3"])
         self.assertFalse(self.server.messages[late][1])
 
-    def test_watch_records_the_mailbox_generation(self):
+    def test_state_carries_the_mailbox_generation(self):
         for i in range(2):
             self.server.add(header(f"m{i}", "a@x"))
         mailwatch.Watcher(self.acct, mailwatch.Board([self.acct])).start()
-        self.assertTrue(self.wait_for(lambda: mailwatch.last_seen.get(self.acct["id"]) == (7, 2)))
+        self.assertTrue(self.wait_for(lambda: any(
+            (s["accounts"][0]["uidvalidity"], s["accounts"][0]["upto"]) == (7, 2) for s in self.states())))
 
     def test_nothing_is_marked_in_a_recreated_mailbox(self):
         for i in range(3):
             self.server.add(header(f"m{i}", "a@x"))
-        # The last look was at generation 7; the server now has generation 8
+        # The panel showed generation 7; the server now has generation 8
         # (mailbox recreated or resynchronized), where UIDs 1..3 are other mail.
         self.server.uidvalidity = 8
         accounts = {self.acct["id"]: self.acct}
-        with mock.patch.object(mailwatch, "last_seen", {self.acct["id"]: (7, 3)}):
-            mailwatch.mark_read(accounts, {"cmd": "readall", "account": self.acct["id"]})
-            mailwatch.mark_read(accounts, {"cmd": "read", "account": self.acct["id"], "uid": 2})
-        with mock.patch.object(mailwatch, "last_seen", {}):  # no look yet: nothing to check against
-            mailwatch.mark_read(accounts, {"cmd": "read", "account": self.acct["id"], "uid": 2})
+        mailwatch.mark_read(accounts, {"cmd": "readall", "account": self.acct["id"], "uidvalidity": 7, "upto": 3})
+        mailwatch.mark_read(accounts, {"cmd": "read", "account": self.acct["id"], "uidvalidity": 7, "uid": 2})
         self.assertEqual(self.server.stored, [])
         self.assertFalse(any(m[1] for m in self.server.messages.values()))
 
@@ -389,8 +389,14 @@ class WatchTests(unittest.TestCase):
 
     def test_mark_read_rejects_bad_input(self):
         with mock.patch.object(mailcore, "connect") as connect:
-            for cmd in [{"account": "nope", "uid": 1}, {"account": "me@fake", "uid": "1"},
-                        {"account": "me@fake", "uid": True}, {"account": "me@fake", "uid": 2**40}]:
+            ok = {"account": "me@fake", "uidvalidity": 7}
+            for cmd in [{"account": "nope", "uid": 1, "uidvalidity": 7},
+                        {**ok, "uid": "1"}, {**ok, "uid": True}, {**ok, "uid": 2**40},
+                        {"account": "me@fake", "uid": 1},                     # no generation
+                        {"account": "me@fake", "uid": 1, "uidvalidity": 0},
+                        {"account": "me@fake", "uid": 1, "uidvalidity": "7"},
+                        {**ok, "cmd": "readall"},                             # no cutoff
+                        {**ok, "cmd": "readall", "upto": -1}]:
                 mailwatch.mark_read({self.acct["id"]: self.acct}, cmd)
             connect.assert_not_called()
 

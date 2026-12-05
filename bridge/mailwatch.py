@@ -7,14 +7,17 @@ changes; servers without IDLE are asked every two minutes. Headers are read
 with BODY.PEEK, so watching never marks anything read.
 
 stdout, one JSON object per line:
-  {"type":"state","accounts":[{"id","label","status","unread","messages":[...]}]}
+  {"type":"state","accounts":[{"id","label","status","unread","uidvalidity","upto","messages":[...]}]}
+  uidvalidity and upto (the highest UID that look knew of) identify the
+  snapshot the panel shows; write commands carry them back.
   {"type":"new","account":label,"count":n,"messages":[up to 3 rows]}
 status is ok, connecting, offline, auth (wrong password) or nopassword.
 
 stdin, one JSON object per line (at most 512 bytes):
-  {"cmd":"read","account":"<id>","uid":n}   mark that message read
-  {"cmd":"readall","account":"<id>"}        mark all read, up to the last look
-Both only write if the INBOX still has the UIDVALIDITY of the last look.
+  {"cmd":"read","account":"<id>","uid":n,"uidvalidity":v}      mark that message read
+  {"cmd":"readall","account":"<id>","upto":n,"uidvalidity":v}  mark read up to UID n
+Both come from the snapshot the user saw, and only write if the INBOX still
+has that UIDVALIDITY; mail with a higher UID than upto stays unread.
 
 The process ends when stdin closes, i.e. when the widget goes away.
 """
@@ -37,11 +40,6 @@ CHANGE_EVENTS = {"EXISTS", "EXPUNGE", "FETCH", "RECENT"}
 
 out_lock = threading.Lock()
 stop = threading.Event()
-# Per account, (UIDVALIDITY, highest UID) from the last refresh: "mark all
-# read" stops at that UID, so mail that came in since stays unread, and any
-# marking only happens if the mailbox still has that UIDVALIDITY.
-last_seen = {}
-last_seen_lock = threading.Lock()
 
 
 def emit(obj):
@@ -62,8 +60,8 @@ class Watcher(threading.Thread):
         self.seen_max = None  # highest unread UID already announced
         self.uidvalidity = None
 
-    def publish(self, status, unread=None, messages=None):
-        self.board.update(self.acct, status, unread, messages)
+    def publish(self, status, unread=None, messages=None, snapshot=(0, 0)):
+        self.board.update(self.acct, status, unread, messages, snapshot)
 
     def refresh(self, conn):
         unread, uidnext, uidvalidity = mailcore.status(conn)
@@ -81,12 +79,9 @@ class Watcher(threading.Thread):
             if fresh:
                 emit({"type": "new", "account": self.acct["label"], "count": len(fresh), "messages": fresh[:3]})
         self.seen_max = max([self.seen_max or 0, uidnext - 1] + uids)
-        with last_seen_lock:
-            if uidvalidity:
-                last_seen[self.acct["id"]] = (uidvalidity, max(0, uidnext - 1))
-            else:
-                last_seen.pop(self.acct["id"], None)  # can't check the generation: don't write
-        self.publish("ok", unread, rows)
+        # Without a UIDVALIDITY the generation can't be checked; 0 makes
+        # every write command for this snapshot a no-op.
+        self.publish("ok", unread, rows, (uidvalidity, max(0, uidnext - 1)) if uidvalidity else (0, 0))
 
     def wait_for_change(self, conn):
         if "IDLE" in conn.capabilities and hasattr(conn, "idle"):
@@ -147,36 +142,35 @@ class Board:
     def __init__(self, accounts):
         self.lock = threading.Lock()
         self.state = {a["id"]: {"id": a["id"], "label": a["label"], "status": "connecting",
-                                "unread": 0, "messages": []} for a in accounts}
+                                "unread": 0, "uidvalidity": 0, "upto": 0, "messages": []} for a in accounts}
         self.order = [a["id"] for a in accounts]
 
-    def update(self, acct, status, unread, messages):
+    def update(self, acct, status, unread, messages, snapshot=(0, 0)):
         with self.lock:
             entry = self.state[acct["id"]]
             entry["status"] = status
             if unread is not None:
                 entry["unread"] = unread
                 entry["messages"] = messages or []
-            snapshot = [dict(self.state[i]) for i in self.order]
-        emit({"type": "state", "accounts": snapshot})
+                entry["uidvalidity"], entry["upto"] = snapshot
+            current = [dict(self.state[i]) for i in self.order]
+        emit({"type": "state", "accounts": current})
+
+
+def _uid32(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value < 2**32
 
 
 def mark_read(accounts, command):
     acct = accounts.get(command.get("account"))
     if not acct:
         return
-    with last_seen_lock:
-        uidvalidity, upto = last_seen.get(acct["id"], (0, 0))
-    if not uidvalidity:
+    # Everything comes from the snapshot the panel showed, never from a newer
+    # look: the generation, and the UID (one message, or the cutoff for all).
+    uidvalidity = command.get("uidvalidity")
+    uid = command.get("upto" if command.get("cmd") == "readall" else "uid")
+    if not (_uid32(uidvalidity) and _uid32(uid)):
         return
-    if command.get("cmd") == "readall":
-        uid = upto
-        if not 0 < uid < 2**32:
-            return
-    else:
-        uid = command.get("uid")
-        if not isinstance(uid, int) or isinstance(uid, bool) or not 0 < uid < 2**32:
-            return
     password = mailcore.get_password(acct["id"])
     if not password:
         return
