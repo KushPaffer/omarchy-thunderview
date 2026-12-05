@@ -39,6 +39,7 @@ class FakeImap(threading.Thread):
         self.lock = threading.Lock()
         self.stored = []
         self.flood = 0  # untagged lines to send before answering STATUS
+        self.uidvalidity = 7
 
     def add(self, raw, seen=False):
         with self.lock:
@@ -81,13 +82,14 @@ class FakeImap(threading.Thread):
                     else:
                         send(f"{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n")
                 elif cmd == "SELECT":
-                    send(f"* {len(self.messages)} EXISTS\r\n{tag} OK [READ-WRITE] done\r\n")
+                    send(f"* {len(self.messages)} EXISTS\r\n* OK [UIDVALIDITY {self.uidvalidity}] ok\r\n"
+                         f"{tag} OK [READ-WRITE] done\r\n")
                 elif cmd == "STATUS":
                     if self.flood:
                         send("* OK x\r\n" * self.flood)
                     with self.lock:
                         unseen = sum(1 for m in self.messages.values() if not m[1])
-                        send(f'* STATUS "INBOX" (UNSEEN {unseen} UIDNEXT {self.uidnext})\r\n{tag} OK done\r\n')
+                        send(f'* STATUS "INBOX" (UNSEEN {unseen} UIDNEXT {self.uidnext} UIDVALIDITY {self.uidvalidity})\r\n{tag} OK done\r\n')
                 elif cmd == "UID":
                     sub, _, a = args.partition(" ")
                     sub = sub.upper()
@@ -259,6 +261,7 @@ class WatchTests(unittest.TestCase):
             mock.patch.object(mailcore, "connect", plain_connect),
             mock.patch.object(mailcore, "get_password", lambda _id: self.server.password_given),
             mock.patch.object(mailwatch, "emit", self.out.append),
+            mock.patch.dict(mailwatch.last_seen, clear=True),
         ]
         self.server.password_given = "secret"
         for p in self.patches:
@@ -311,12 +314,33 @@ class WatchTests(unittest.TestCase):
         mailwatch.Watcher(self.acct, board).start()
         self.assertTrue(self.wait_for(lambda: any(s["accounts"][0]["status"] == "ok" for s in self.states())))
         time.sleep(0.2)
-        with mock.patch.object(mailwatch, "last_seen", {self.acct["id"]: 3}):
+        with mock.patch.object(mailwatch, "last_seen", {self.acct["id"]: (7, 3)}):
             late = self.server.add(header("arrived after the look", "b@x"))
             # Fake server: STORE on a UID range marks that range.
             mailwatch.mark_read({self.acct["id"]: self.acct}, {"cmd": "readall", "account": self.acct["id"]})
         self.assertEqual(self.server.stored, ["1:3"])
         self.assertFalse(self.server.messages[late][1])
+
+    def test_watch_records_the_mailbox_generation(self):
+        for i in range(2):
+            self.server.add(header(f"m{i}", "a@x"))
+        mailwatch.Watcher(self.acct, mailwatch.Board([self.acct])).start()
+        self.assertTrue(self.wait_for(lambda: mailwatch.last_seen.get(self.acct["id"]) == (7, 2)))
+
+    def test_nothing_is_marked_in_a_recreated_mailbox(self):
+        for i in range(3):
+            self.server.add(header(f"m{i}", "a@x"))
+        # The last look was at generation 7; the server now has generation 8
+        # (mailbox recreated or resynchronized), where UIDs 1..3 are other mail.
+        self.server.uidvalidity = 8
+        accounts = {self.acct["id"]: self.acct}
+        with mock.patch.object(mailwatch, "last_seen", {self.acct["id"]: (7, 3)}):
+            mailwatch.mark_read(accounts, {"cmd": "readall", "account": self.acct["id"]})
+            mailwatch.mark_read(accounts, {"cmd": "read", "account": self.acct["id"], "uid": 2})
+        with mock.patch.object(mailwatch, "last_seen", {}):  # no look yet: nothing to check against
+            mailwatch.mark_read(accounts, {"cmd": "read", "account": self.acct["id"], "uid": 2})
+        self.assertEqual(self.server.stored, [])
+        self.assertFalse(any(m[1] for m in self.server.messages.values()))
 
     def test_wrong_password_reports_auth(self):
         self.server.password_given = "wrong"

@@ -14,6 +14,7 @@ status is ok, connecting, offline, auth (wrong password) or nopassword.
 stdin, one JSON object per line (at most 512 bytes):
   {"cmd":"read","account":"<id>","uid":n}   mark that message read
   {"cmd":"readall","account":"<id>"}        mark all read, up to the last look
+Both only write if the INBOX still has the UIDVALIDITY of the last look.
 
 The process ends when stdin closes, i.e. when the widget goes away.
 """
@@ -36,8 +37,9 @@ CHANGE_EVENTS = {"EXISTS", "EXPUNGE", "FETCH", "RECENT"}
 
 out_lock = threading.Lock()
 stop = threading.Event()
-# Per account, the highest UID the last refresh knew of: "mark all read"
-# stops there, so mail that came in since stays unread.
+# Per account, (UIDVALIDITY, highest UID) from the last refresh: "mark all
+# read" stops at that UID, so mail that came in since stays unread, and any
+# marking only happens if the mailbox still has that UIDVALIDITY.
 last_seen = {}
 last_seen_lock = threading.Lock()
 
@@ -58,12 +60,18 @@ class Watcher(threading.Thread):
         self.acct = acct
         self.board = board
         self.seen_max = None  # highest unread UID already announced
+        self.uidvalidity = None
 
     def publish(self, status, unread=None, messages=None):
         self.board.update(self.acct, status, unread, messages)
 
     def refresh(self, conn):
-        unread, uidnext = mailcore.status(conn)
+        unread, uidnext, uidvalidity = mailcore.status(conn)
+        if uidvalidity != self.uidvalidity:
+            # A new mailbox generation: old UIDs mean nothing now, so treat
+            # it like the first look instead of announcing everything.
+            self.uidvalidity = uidvalidity
+            self.seen_max = None
         uids = mailcore.newest_unseen_uids(conn, uidnext) if unread else []
         rows = mailcore.fetch_headers(conn, uids)
         # Whatever was there at the first look is old news; after that, an
@@ -74,7 +82,10 @@ class Watcher(threading.Thread):
                 emit({"type": "new", "account": self.acct["label"], "count": len(fresh), "messages": fresh[:3]})
         self.seen_max = max([self.seen_max or 0, uidnext - 1] + uids)
         with last_seen_lock:
-            last_seen[self.acct["id"]] = max(0, uidnext - 1)
+            if uidvalidity:
+                last_seen[self.acct["id"]] = (uidvalidity, max(0, uidnext - 1))
+            else:
+                last_seen.pop(self.acct["id"], None)  # can't check the generation: don't write
         self.publish("ok", unread, rows)
 
     def wait_for_change(self, conn):
@@ -154,9 +165,12 @@ def mark_read(accounts, command):
     acct = accounts.get(command.get("account"))
     if not acct:
         return
+    with last_seen_lock:
+        uidvalidity, upto = last_seen.get(acct["id"], (0, 0))
+    if not uidvalidity:
+        return
     if command.get("cmd") == "readall":
-        with last_seen_lock:
-            uid = last_seen.get(acct["id"], 0)
+        uid = upto
         if not 0 < uid < 2**32:
             return
     else:
@@ -171,9 +185,9 @@ def mark_read(accounts, command):
         conn = mailcore.connect(acct, timeout=20)
         mailcore.login(conn, acct, password)
         if command.get("cmd") == "readall":
-            mailcore.mark_all_seen(conn, uid)
+            mailcore.mark_all_seen(conn, uid, uidvalidity)
         else:
-            mailcore.mark_seen(conn, uid)
+            mailcore.mark_seen(conn, uid, uidvalidity)
     except (imaplib.IMAP4.error, OSError, ssl.SSLError, EOFError):
         pass
     finally:

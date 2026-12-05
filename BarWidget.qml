@@ -59,7 +59,11 @@ Panel {
   // "Mark all read": the first click arms the button, a second one within
   // four seconds does it. Until the source reports fewer unread (or 30 s
   // pass), the panel already shows everything read.
+  // "Mark all read" takes two separate presses within four seconds, for the
+  // same source: the first arms it for armedSource only.
   property bool allArmed: false
+  property string armedSource: ""
+  property bool markKeyDown: false  // m held: repeats are not a second press
   property var pendingAll: null
 
   // The extension reports at least every five minutes; silence for longer
@@ -125,7 +129,10 @@ Panel {
     root.lastShown = root.hasUnread ? root.unreadShown : 0
     root.lastSource = root.source
   }
-  onSourceChanged: root.lastSource = root.source
+  onSourceChanged: {
+    root.lastSource = root.source
+    root.allArmed = false  // the confirmation was for the other source
+  }
 
   // Keep a pending row hidden while the fresh list still has it; forget it
   // once the source dropped it (confirmed) or it's old.
@@ -287,8 +294,9 @@ Panel {
 
   function markAllRead() {
     if (!root.live || root.unreadShown === 0) return
-    if (!root.allArmed) {
+    if (!root.allArmed || root.armedSource !== root.source) {
       root.allArmed = true
+      root.armedSource = root.source
       disarm.restart()
       return
     }
@@ -322,6 +330,7 @@ Panel {
   onOpenedChanged: if (opened) {
     root.cursor = -1
     root.allArmed = false
+    root.markKeyDown = false
     Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
   }
 
@@ -443,7 +452,14 @@ Panel {
         if (t === "o" || t === "O") root.openThunderbird()
         else if (t === "r" || t === "R") root.refresh()
         else if (t === "a" || t === "A") root.manageAccounts()
-        else if (t === "m" || t === "M") root.markAllRead()
+        else if (t === "m" || t === "M") {
+          if (root.markKeyDown) return  // held down: auto-repeat, not a new press
+          root.markKeyDown = true
+          root.markAllRead()
+        }
+      }
+      Keys.onReleased: function(event) {
+        if (event.key === Qt.Key_M && !event.isAutoRepeat) root.markKeyDown = false
       }
 
       Column {

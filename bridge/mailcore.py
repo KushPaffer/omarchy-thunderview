@@ -313,13 +313,17 @@ SEARCH_WINDOW = 5000  # look for the newest unread among the last N UIDs only
 
 
 def status(conn):
-    typ, data = conn.status("INBOX", "(UNSEEN UIDNEXT)")
+    """Unread count, UIDNEXT and UIDVALIDITY of the INBOX. UIDVALIDITY says
+    which generation of the mailbox the UIDs belong to: it changes when the
+    mailbox is recreated, and then the same UID means a different message."""
+    typ, data = conn.status("INBOX", "(UNSEEN UIDNEXT UIDVALIDITY)")
     if typ != "OK" or not data or not data[0]:
         raise imaplib.IMAP4.error("STATUS failed")
     match = _STATUS.search(data[0])
     fields = match.group(1).split() if match else []
     values = dict(zip(fields[::2], fields[1::2]))
-    return int(values.get(b"UNSEEN", 0)), int(values.get(b"UIDNEXT", 0))
+    return (int(values.get(b"UNSEEN", 0)), int(values.get(b"UIDNEXT", 0)),
+            int(values.get(b"UIDVALIDITY", 0)))
 
 
 def newest_unseen_uids(conn, uidnext, limit=LIST_LIMIT):
@@ -373,16 +377,38 @@ def fetch_headers(conn, uids):
     return rows[:LIST_LIMIT]
 
 
-def mark_all_seen(conn, upto):
+def selected_uidvalidity(conn):
+    """Select the INBOX afresh and return the UIDVALIDITY the server gives
+    for it (0 if it gives none)."""
+    typ, _ = conn.select("INBOX")
+    if typ != "OK":
+        return 0
+    _, data = conn.response("UIDVALIDITY")
+    try:
+        return int(data[-1])
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
+def _store_seen(conn, uids, uidvalidity):
+    # The UIDs came from an earlier look at the mailbox. Only write if this
+    # session sees the same mailbox generation; within one session the
+    # server can't change it under us without ending the session.
+    if not 0 < int(uidvalidity) < 2**32 or selected_uidvalidity(conn) != int(uidvalidity):
+        return False
+    typ, _ = conn.uid("STORE", uids, "+FLAGS.SILENT", r"(\Seen)")
+    return typ == "OK"
+
+
+def mark_all_seen(conn, upto, uidvalidity):
     """Everything up to UID upto read, in one command; mail that arrived after
-    the last look (a higher UID) stays unread."""
-    typ, _ = conn.uid("STORE", f"1:{int(upto)}", "+FLAGS.SILENT", r"(\Seen)")
-    return typ == "OK"
+    the last look (a higher UID) stays unread. Nothing happens if the mailbox
+    is no longer the one with that UIDVALIDITY."""
+    return _store_seen(conn, f"1:{int(upto)}", uidvalidity)
 
 
-def mark_seen(conn, uid):
-    typ, _ = conn.uid("STORE", str(int(uid)), "+FLAGS.SILENT", r"(\Seen)")
-    return typ == "OK"
+def mark_seen(conn, uid, uidvalidity):
+    return _store_seen(conn, str(int(uid)), uidvalidity)
 
 
 _PREF = re.compile(r'user_pref\("mail\.server\.(server\d+)\.(type|hostname|port|socketType|userName)",\s*"?([^")]*)"?\);')

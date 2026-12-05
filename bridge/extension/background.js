@@ -61,19 +61,23 @@ async function collect() {
 
   let headers = [];
   if (unread > 0 && boxes.length > 0) {
-    let page = await messenger.messages.query({
-      folderId: boxes.map(f => f.id),
-      unread: true,
-      messagesPerPage: 100,
-    });
-    while (true) {
-      headers.push(...page.messages);
-      if (!page.id) break;
-      if (headers.length >= SCAN_LIMIT) {
-        messenger.messages.abortList(page.id).catch(() => {});
-        break;
+    let listId = null;
+    try {
+      let page = await messenger.messages.query({
+        folderId: boxes.map(f => f.id),
+        unread: true,
+        messagesPerPage: 100,
+      });
+      listId = page.id;
+      while (true) {
+        headers.push(...page.messages);
+        if (!page.id || headers.length >= SCAN_LIMIT) break;
+        page = await messenger.messages.continueList(page.id);
+        listId = page.id;
       }
-      page = await messenger.messages.continueList(page.id);
+    } finally {
+      // Stopped early or failed: close the list, so Thunderbird drops it.
+      if (listId) messenger.messages.abortList(listId).catch(() => {});
     }
   }
 
@@ -105,28 +109,39 @@ async function refresh() {
   }
 }
 
-// Every unread message in the inboxes, page by page, up to the limit.
+// Every unread message in the inboxes, page by page, up to the limit. Only
+// one run at a time: a second request while one runs is dropped (it would
+// only walk the same list again).
+let markingAll = false;
+
 async function markAllRead() {
-  const boxes = await inboxes();
-  if (boxes.length === 0) return;
-  let page = await messenger.messages.query({
-    folderId: boxes.map(f => f.id),
-    unread: true,
-    messagesPerPage: 100,
-  });
-  let done = 0;
-  while (true) {
-    for (const m of page.messages) {
-      if (done >= READ_ALL_LIMIT) break;
-      await messenger.messages.update(m.id, { read: true });
-      done++;
+  if (markingAll) return;
+  markingAll = true;
+  let listId = null;
+  try {
+    const boxes = await inboxes();
+    if (boxes.length === 0) return;
+    let page = await messenger.messages.query({
+      folderId: boxes.map(f => f.id),
+      unread: true,
+      messagesPerPage: 100,
+    });
+    listId = page.id;
+    let done = 0;
+    while (true) {
+      for (const m of page.messages) {
+        if (done >= READ_ALL_LIMIT) break;
+        await messenger.messages.update(m.id, { read: true });
+        done++;
+      }
+      if (!page.id || done >= READ_ALL_LIMIT) break;
+      page = await messenger.messages.continueList(page.id);
+      listId = page.id;
     }
-    if (!page.id) break;
-    if (done >= READ_ALL_LIMIT) {
-      messenger.messages.abortList(page.id).catch(() => {});
-      break;
-    }
-    page = await messenger.messages.continueList(page.id);
+  } finally {
+    // Stopped at the limit or an update failed: close the list.
+    if (listId) messenger.messages.abortList(listId).catch(() => {});
+    markingAll = false;
   }
 }
 
