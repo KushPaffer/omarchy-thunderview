@@ -52,6 +52,20 @@ def emit(obj):
             stop.set()
 
 
+def look(conn):
+    """The INBOX as it is now: unread count, UIDNEXT, UIDVALIDITY and the
+    newest unread rows."""
+    unread, uidnext, uidvalidity = mailcore.status(conn)
+    uids = mailcore.newest_unseen_uids(conn, uidnext) if unread else []
+    return unread, uidnext, uidvalidity, mailcore.fetch_headers(conn, uids)
+
+
+def snapshot_of(uidnext, uidvalidity):
+    # Without a UIDVALIDITY the generation can't be checked; 0 makes every
+    # write command for this snapshot a no-op.
+    return (uidvalidity, max(0, uidnext - 1)) if uidvalidity else (0, 0)
+
+
 class Watcher(threading.Thread):
     def __init__(self, acct, board):
         super().__init__(daemon=True)
@@ -64,24 +78,20 @@ class Watcher(threading.Thread):
         self.board.update(self.acct, status, unread, messages, snapshot)
 
     def refresh(self, conn):
-        unread, uidnext, uidvalidity = mailcore.status(conn)
+        unread, uidnext, uidvalidity, rows = look(conn)
         if uidvalidity != self.uidvalidity:
             # A new mailbox generation: old UIDs mean nothing now, so treat
             # it like the first look instead of announcing everything.
             self.uidvalidity = uidvalidity
             self.seen_max = None
-        uids = mailcore.newest_unseen_uids(conn, uidnext) if unread else []
-        rows = mailcore.fetch_headers(conn, uids)
         # Whatever was there at the first look is old news; after that, an
         # unread UID above everything seen so far is new mail.
         if self.seen_max is not None:
             fresh = [r for r in rows if r["uid"] > self.seen_max]
             if fresh:
                 emit({"type": "new", "account": self.acct["label"], "count": len(fresh), "messages": fresh[:3]})
-        self.seen_max = max([self.seen_max or 0, uidnext - 1] + uids)
-        # Without a UIDVALIDITY the generation can't be checked; 0 makes
-        # every write command for this snapshot a no-op.
-        self.publish("ok", unread, rows, (uidvalidity, max(0, uidnext - 1)) if uidvalidity else (0, 0))
+        self.seen_max = max([self.seen_max or 0, uidnext - 1] + [r["uid"] for r in rows])
+        self.publish("ok", unread, rows, snapshot_of(uidnext, uidvalidity))
 
     def wait_for_change(self, conn):
         if "IDLE" in conn.capabilities and hasattr(conn, "idle"):
@@ -161,7 +171,7 @@ def _uid32(value):
     return isinstance(value, int) and not isinstance(value, bool) and 0 < value < 2**32
 
 
-def mark_read(accounts, command):
+def mark_read(accounts, command, board=None):
     acct = accounts.get(command.get("account"))
     if not acct:
         return
@@ -179,10 +189,16 @@ def mark_read(accounts, command):
         conn = mailcore.connect(acct, timeout=20)
         mailcore.login(conn, acct, password)
         if command.get("cmd") == "readall":
-            mailcore.mark_all_seen(conn, uid, uidvalidity)
+            done = mailcore.mark_all_seen(conn, uid, uidvalidity)
         else:
-            mailcore.mark_seen(conn, uid, uidvalidity)
-    except (imaplib.IMAP4.error, OSError, ssl.SSLError, EOFError):
+            done = mailcore.mark_seen(conn, uid, uidvalidity)
+        if done and board is not None:
+            # Not every server tells the idling connection about a flag change,
+            # so report the new count from here instead of waiting for it.
+            # Announcing new mail stays the watcher's job.
+            unread, uidnext, generation, rows = look(conn)
+            board.update(acct, "ok", unread, rows, snapshot_of(uidnext, generation))
+    except (imaplib.IMAP4.error, OSError, ssl.SSLError, EOFError, ValueError):
         pass
     finally:
         if conn is not None:
@@ -192,12 +208,12 @@ def mark_read(accounts, command):
                 pass
 
 
-def command_worker(accounts, jobs):
+def command_worker(accounts, jobs, board):
     while not stop.is_set():
         command = jobs.get()
         if command is None:
             return
-        mark_read(accounts, command)
+        mark_read(accounts, command, board)
 
 
 def main():
@@ -209,7 +225,7 @@ def main():
     for acct in accounts:
         Watcher(acct, board).start()
     jobs = queue.Queue(maxsize=32)
-    threading.Thread(target=command_worker, args=({a["id"]: a for a in accounts}, jobs), daemon=True).start()
+    threading.Thread(target=command_worker, args=({a["id"]: a for a in accounts}, jobs, board), daemon=True).start()
 
     for line in sys.stdin.buffer:
         if len(line) > 512:

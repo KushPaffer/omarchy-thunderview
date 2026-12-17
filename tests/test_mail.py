@@ -323,6 +323,24 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.server.stored, ["1:3"])
         self.assertFalse(self.server.messages[late][1])
 
+    def test_marking_read_reports_the_new_count_itself(self):
+        # No watcher here: a server that never mentions flag changes to the
+        # idling connection must not leave the old count standing.
+        for i in range(3):
+            self.server.add(header(f"m{i}", "a@x"))
+        board = mailwatch.Board([self.acct])
+        accounts = {self.acct["id"]: self.acct}
+        command = {"cmd": "read", "account": self.acct["id"], "uid": 2, "uidvalidity": 7}
+        mailwatch.mark_read(accounts, command, board)
+        last = self.states()[-1]["accounts"][0]
+        self.assertEqual((last["status"], last["unread"], last["uidvalidity"], last["upto"]), ("ok", 2, 7, 3))
+        self.assertNotIn(2, [m["uid"] for m in last["messages"]])
+        self.assertFalse([o for o in self.out if o["type"] == "new"])
+        # Nothing written, nothing to report.
+        count = len(self.out)
+        mailwatch.mark_read(accounts, {**command, "uid": 3, "uidvalidity": 8}, board)
+        self.assertEqual(len(self.out), count)
+
     def test_state_carries_the_mailbox_generation(self):
         for i in range(2):
             self.server.add(header(f"m{i}", "a@x"))
