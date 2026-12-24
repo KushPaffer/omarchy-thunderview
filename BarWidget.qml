@@ -16,6 +16,7 @@
 // a fresh count.
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
@@ -50,6 +51,10 @@ Panel {
   readonly property var visibleMessages: inbox ? inbox.visibleMessages : []
 
   property int cursor: -1
+  // The message list's tallest: the card's cap (or the screen) minus the
+  // hero, captions and spacing around it, but never under two rows.
+  readonly property real listCap: Math.max(Style.space(110),
+    Math.min(Style.space(560), panel.availableCardHeight > 0 ? panel.availableCardHeight : Style.space(560)) - Style.space(220))
   property int lastShown: 0
   property string lastSource: "none"
   // "Mark all read" takes two separate presses within four seconds, for the
@@ -157,6 +162,7 @@ Panel {
 
   onOpenedChanged: if (opened) {
     root.cursor = -1
+    hoverGate.reset()
     root.allArmed = false
     root.markKeyDown = false
     Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
@@ -173,6 +179,8 @@ Panel {
     active: !root.service && !serviceWait.running
     source: active ? Qt.resolvedUrl("Inbox.qml") : ""
   }
+
+  PointerMoveGate { id: hoverGate }
 
   Timer {
     id: disarm
@@ -336,15 +344,33 @@ Panel {
 
           PanelSeparator { foreground: root.fg }
 
-          Repeater {
+          // Up to 15 rows: past the cap the list scrolls inside the card
+          // instead of running out of it. The cap leaves room for the hero
+          // and the captions, also on a short screen.
+          ListView {
+            id: messageList
+            width: parent.width
+            height: Math.min(contentHeight, root.listCap)
+            spacing: Style.space(4)
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
             model: root.visibleMessages
-            MessageRow {
+            currentIndex: root.cursor
+            highlightFollowsCurrentItem: false
+            onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+
+            delegate: MessageRow {
               required property var modelData
               required property int index
-              width: list.width
+              width: messageList.width
               message: modelData
               rowIndex: index
             }
+
+            WheelScroll { flickable: messageList; gate: hoverGate }
           }
 
           Caption {
@@ -379,7 +405,9 @@ Panel {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      onEntered: root.cursor = row.rowIndex
+      // Only a real pointer move picks the row: rows scrolling under a
+      // resting pointer don't steal the keyboard cursor.
+      onPositionChanged: function(mouse) { if (hoverGate.moved(area, mouse)) root.cursor = row.rowIndex }
       onClicked: root.openMessage(row.message)
     }
 
